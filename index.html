@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>情侣六维亲密匹配测评</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif;}
+body{min-height:100vh;background:linear-gradient(135deg,#ffeef8,#f0f4ff);padding:16px;}
+.box{max-width:520px;margin:0 auto;background:#fff;padding:24px;border-radius:20px;box-shadow:0 10px 30px #00000014;}
+.title{text-align:center;margin-bottom:20px;color:#b86b94;}
+.btn{width:100%;padding:14px;border:none;border-radius:999px;font-size:16px;background:#f8b8d0;color:#fff;margin:8px 0;cursor:pointer;}
+.btn:disabled{background:#ddd;cursor:not-allowed;}
+.row{display:flex;gap:8px;margin:12px 0;}
+input{flex:1;padding:12px 16px;border:1px solid #ddd;border-radius:999px;font-size:16px;}
+/* 单题页面样式 */
+.question-wrap{min-height:360px;display:flex;flex-direction:column;justify-content:center;}
+.q-index{color:#999;margin-bottom:8px;}
+.q-text{font-size:18px;font-weight:500;margin-bottom:20px;line-height:1.6;}
+.opt{display:block;padding:14px;border:1px solid #eee;border-radius:12px;margin:8px 0;cursor:pointer;font-size:16px;}
+.opt.selected{background:#fcecf4;border-color:#f08fb9;}
+.nav-row{display:flex;gap:10px;margin-top:24px;}
+.nav-row .btn{flex:1;}
+.tip{text-align:center;margin:16px 0;color:#555;}
+#radarWrap{width:100%;height:360px;margin:10px 0;}
+.analysis{background:#faf6fa;padding:20px;border-radius:16px;margin-top:18px;line-height:1.8;color:#444;}
+.sec-title{font-weight:bold;margin:14px 0 6px;}
+</style>
+</head>
+<body>
+<div class="box" id="app">
+  <div id="home">
+    <div class="title">
+      <h2>✨情侣六维亲密匹配测评</h2>
+      <p>双方独立答题，不要互相商量，同一房间配对，生成雷达对比与详细分析报告</p>
+    </div>
+    <button class="btn" id="createBtn">创建测试房间</button>
+    <div class="row">
+      <input id="codeInput" placeholder="输入房间号加入">
+      <button class="btn" id="joinBtn" style="width:auto">加入</button>
+    </div>
+  </div>
+  <div id="roomPage" style="display:none;">
+    <div class="title">
+      <h3>房间：<span id="roomCode"></span></h3>
+      <p>你的身份：<span id="myRole"></span></p>
+    </div>
+    <input id="nickInput" placeholder="填写你的昵称">
+    <button class="btn" id="startBtn">开始答题</button>
+  </div>
+  <!-- 一题一页答题区 -->
+  <div id="qaPage" style="display:none;">
+    <div class="question-wrap">
+      <div class="q-index" id="qIndex"></div>
+      <div class="q-text" id="qText"></div>
+      <div id="optList"></div>
+    </div>
+    <div class="nav-row">
+      <button class="btn" id="prevBtn">上一题</button>
+      <button class="btn" id="nextBtn">下一题</button>
+    </div>
+  </div>
+  <div id="waitPage" style="display:none;">
+    <div class="tip">✅ 答案已提交，请等待对方完成测评...</div>
+  </div>
+  <div id="resultPage" style="display:none;">
+    <div class="title"><h3>📋 匹配分析报告</h3></div>
+    <div id="radarWrap"><canvas id="radarChart"></canvas></div>
+    <div class="analysis" id="analysisText"></div>
+  </div>
+</div>
+<script>
+let roomCode = "";
+let myRole = "";
+let answers = [];
+let currentQ = 0;
+let radarChartInstance = null;
+let pollTimer = null;
+
+const API_BASE = window.location.protocol + "//" + window.location.host;
+
+function apiUrl(path){
+  if(path.charAt(0) !== "/"){
+    path = "/" + path;
+  }
+  return API_BASE + path;
+}
+
+async function apiFetch(path, options){
+  const opts = options || {};
+  opts.cache = "no-store";
+  return fetch(apiUrl(path), opts);
+}
+
+async function readJson(response){
+  const text = await response.text();
+  try{
+    return text ? JSON.parse(text) : {};
+  }catch(e){
+    return {
+      ok:false,
+      error:text || "接口返回格式不是 JSON"
+    };
+  }
+}
+
+const dims = [
+  "亲密沟通",
+  "日常节奏",
+  "金钱消费",
+  "社交边界",
+  "长期规划",
+  "休闲偏好"
+];
+const questions = [
+  {dim:0,text:"心里难受的时候，你更习惯？",opts:[
+    "直接说出感受，愿意表达脆弱",
+    "会说一部分情绪，但有所保留",
+    "等对方发现，不太主动开口",
+    "习惯自己消化，很少倾诉"
+  ]},
+  {dim:0,text:"发生争执之后，你希望？",opts:[
+    "立刻沟通，当天把矛盾说开修复",
+    "冷静一小段时间，再好好聊",
+    "先搁置，过一两天自然淡化",
+    "不想再讨论，回避冲突"
+  ]},
+  {dim:0,text:"表达爱意这件事，你倾向？",opts:[
+    "经常言语+行动表达，需要明确的情感回应",
+    "偶尔表达，看当下氛围",
+    "爱放在行动里，情话很少说",
+    "不习惯表达爱意，觉得行动自会证明"
+  ]},
+  {dim:1,text:"作息与生活规律，你是？",opts:[
+    "固定作息，规律稳定，计划优先",
+    "大体规律，可以小幅调整",
+    "比较随性，看当天状态安排",
+    "完全自由，想到什么就做什么"
+  ]},
+  {dim:1,text:"两个人的约会安排，你偏好？",opts:[
+    "提前规划好行程，心里踏实",
+    "大致想好方向，细节灵活调整",
+    "半即兴，临近再决定",
+    "说走就走，拒绝计划束缚"
+  ]},
+  {dim:1,text:"居家生活，你对整洁的要求？",opts:[
+    "物品归位，保持整齐干净",
+    "大体整洁，少量乱可以接受",
+    "不刻意收拾，过得去就行",
+    "随意自在，不被整洁约束"
+  ]},
+  {dim:2,text:"花钱的原则，你偏向？",opts:[
+    "理性储蓄，优先刚需，克制消费",
+    "按需消费，有预算，适度享受",
+    "喜欢取悦自己，愿意为喜欢的东西买单",
+    "开心最重要，不太控制支出"
+  ]},
+  {dim:2,text:"面对大额支出，你会？",opts:[
+    "慎重评估，提前商量，尽量储蓄",
+    "权衡利弊，确认必要才消费",
+    "心动就考虑，不纠结太久",
+    "喜欢就买，很少犹豫"
+  ]},
+  {dim:2,text:"两个人的钱，你理想的模式？",opts:[
+    "共同规划预算，大额支出共同商量",
+    "各自独立，大额支出互相告知",
+    "各自管理，偶尔分享开销",
+    "钱是个人自由，不必报备"
+  ]},
+  {dim:3,text:"休息时间，你更想要？",opts:[
+    "二人世界，尽量减少多人社交",
+    "优先二人，少量朋友聚会可以",
+    "伴侣陪伴和朋友社交都很重要",
+    "喜欢和朋友一起玩，社交需求强"
+  ]},
+  {dim:3,text:"异性朋友交往边界，你的看法？",opts:[
+    "保持距离，避免容易误会的独处",
+    "把握分寸，主动和伴侣报备",
+    "正常朋友，不用过度拘谨",
+    "信任为主，不需要刻意避嫌"
+  ]},
+  {dim:3,text:"独处需求，你？",opts:[
+    "经常需要独处充电，保留个人空间",
+    "偶尔需要独处，不会太久",
+    "更喜欢有人陪伴，独处容易无聊",
+    "几乎不想独处，希望经常在一起"
+  ]},
+  {dim:4,text:"对于未来定居、成家这类长远计划？",opts:[
+    "会认真思考，希望尽早达成共识",
+    "有大致方向，慢慢沟通推进",
+    "顺其自然，时机到了再考虑",
+    "很少想很远，活在当下"
+  ]},
+  {dim:4,text:"价值观和人生目标，你认为？",opts:[
+    "两个人大方向最好保持一致",
+    "核心方向相近，细节可以不同",
+    "尊重差异，互相支持各自目标",
+    "不需要一致，各自发展也很好"
+  ]},
+  {dim:4,text:"遇到人生重大选择（工作、城市），你希望？",opts:[
+    "优先两个人共同利益，一起商量决定",
+    "充分沟通，尽量找到折中方案",
+    "以当事人想法为主，互相理解",
+    "个人决定优先，不必捆绑"
+  ]},
+  {dim:5,text:"周末放松，你更喜欢？",opts:[
+    "安静休闲：看书、居家、散步",
+    "轻度放松：探店、短途闲逛",
+    "丰富活动：看展、户外、短途出游",
+    "刺激新鲜：探索新项目、长途出行"
+  ]},
+  {dim:5,text:"尝试新鲜事物，你的态度？",opts:[
+    "保守，更喜欢熟悉稳定的爱好",
+    "愿意尝试，但需要别人带动",
+    "有兴趣，主动了解新玩法",
+    "热爱新鲜感，经常想体验新项目"
+  ]},
+  {dim:5,text:"休闲活动节奏，你偏好？",opts:[
+    "慢节奏，轻松悠闲，不赶行程",
+    "节奏适中，劳逸结合",
+    "充实一点，一天安排多项活动",
+    "高密度安排，充分利用空闲时间"
+  ]}
+];
+const scoreMap = [0,33,66,100];
+
+document.getElementById("createBtn").onclick = async ()=>{
+  try{
+    const r1 = await apiFetch("/api/create-room",{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({})
+    });
+    const d1 = await readJson(r1);
+    if(!r1.ok){
+      alert(d1.error||"创建房间失败");
+      return;
+    }
+
+    const createdRoom = d1.room || d1.roomCode || d1.code;
+
+    if(!createdRoom){
+      alert("创建房间失败：后端未返回房间号");
+      return;
+    }
+
+    const r2 = await apiFetch("/api/join-room",{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({code:createdRoom})
+    });
+    const d2 = await readJson(r2);
+    if(!r2.ok){
+      alert(d2.error||"加入房间失败");
+      return;
+    }
+
+    roomCode = d2.room || d2.roomCode || d2.code || createdRoom;
+    myRole = d2.role;
+
+    if(myRole !== "A" && myRole !== "B"){
+      alert("加入房间失败：后端未返回用户身份");
+      return;
+    }
+
+    goRoom();
+  }catch(err){
+    alert("网络异常："+err.message);
+    console.error(err);
+  }
+};
+
+document.getElementById("joinBtn").onclick = async ()=>{
+  const c = document.getElementById("codeInput").value.trim();
+  if(!c) return alert("填写房间号");
+  try{
+    const r = await apiFetch("/api/join-room",{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({code:c})
+    });
+    const d = await readJson(r);
+    if(!r.ok){
+      alert(d.error||"加入房间失败");
+      return;
+    }
+    roomCode = d.room || d.roomCode || d.code || c.toUpperCase();
+    myRole = d.role;
+
+    if(myRole !== "A" && myRole !== "B"){
+      alert("加入房间失败：后端未返回用户身份");
+      return;
+    }
+
+    goRoom();
+  }catch(err){
+    alert("网络异常："+err.message);
+    console.error(err);
+  }
+};
+
+function goRoom(){
+  hideAll();
+  document.getElementById("roomPage").style.display="block";
+  document.getElementById("roomCode").innerText = roomCode;
+  document.getElementById("myRole").innerText = myRole;
+}
+
+document.getElementById("startBtn").onclick = ()=>{
+  hideAll();
+  document.getElementById("qaPage").style.display="block";
+  answers = Array(questions.length).fill(null);
+  currentQ = 0;
+  renderQuestion();
+};
+
+function renderQuestion(){
+  const q = questions[currentQ];
+  document.getElementById("qIndex").innerText = `第 ${currentQ+1} / ${questions.length} 题`;
+  document.getElementById("qText").innerText = q.text;
+  const optWrap = document.getElementById("optList");
+  optWrap.innerHTML = "";
+  q.opts.forEach((optText,oi)=>{
+    const s = document.createElement("div");
+    s.className = "opt";
+    if(answers[currentQ] === oi) s.classList.add("selected");
+    s.innerText = optText;
+    s.onclick = ()=>{
+      optWrap.querySelectorAll(".opt").forEach(o=>o.classList.remove("selected"));
+      s.classList.add("selected");
+      answers[currentQ] = oi;
+    };
+    optWrap.appendChild(s);
+  });
+  document.getElementById("prevBtn").disabled = currentQ === 0;
+  if(currentQ === questions.length - 1){
+    document.getElementById("nextBtn").innerText = "提交答案";
+  }else{
+    document.getElementById("nextBtn").innerText = "下一题";
+  }
+}
+
+document.getElementById("prevBtn").onclick = ()=>{
+  if(currentQ > 0){
+    currentQ--;
+    renderQuestion();
+  }
+};
+
+document.getElementById("nextBtn").onclick = async ()=>{
+  if(currentQ < questions.length -1){
+    currentQ++;
+    renderQuestion();
+  }else{
+    if(answers.some(x=>x===null)) return alert("请完成全部题目");
+    const sumByDim = Array(6).fill(0);
+    const countByDim = Array(6).fill(0);
+    questions.forEach((q,i)=>{
+      const s = scoreMap[answers[i]];
+      sumByDim[q.dim] += s;
+      countByDim[q.dim]++;
+    });
+    const finalScore = sumByDim.map((v,i)=>Math.round(v / countByDim[i]));
+    const name = document.getElementById("nickInput").value.trim() || "匿名用户";
+    try{
+      const r = await apiFetch("/api/submit-answer",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({room:roomCode,role:myRole,name,scores:finalScore})
+      });
+      const d = await readJson(r);
+      if(!r.ok){
+        alert(d.error||"提交失败");
+        return;
+      }
+      hideAll();
+      document.getElementById("waitPage").style.display="block";
+      pollResult();
+    }catch(err){
+      alert("提交失败："+err.message);
+    }
+  }
+};
+
+async function pollResult(){
+  if(pollTimer){
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  pollTimer = setInterval(async ()=>{
+    try{
+      const r = await apiFetch(`/api/get-result?room=${encodeURIComponent(roomCode)}`);
+      if(!r.ok) return;
+      const room = await readJson(r);
+      if(room.A && room.B && room.A.scores && room.B.scores){
+        clearInterval(pollTimer);
+        pollTimer = null;
+        renderResult(room);
+      }
+    }catch(e){
+      //轮询静默失败
+    }
+  },1200);
+}
+
+function renderResult(room){
+  hideAll();
+  document.getElementById("resultPage").style.display="block";
+  const {A,B} = room;
+  const ctx = document.getElementById("radarChart").getContext("2d");
+
+  if(radarChartInstance){
+    radarChartInstance.destroy();
+    radarChartInstance = null;
+  }
+
+  radarChartInstance = new Chart(ctx,{
+    type:"radar",
+    data:{
+      labels:dims,
+      datasets:[
+        {label:A.name || "A用户",data:A.scores,borderColor:"#f08fb0",backgroundColor:"rgba(240,143,176,0.15)"},
+        {label:B.name || "B用户",data:B.scores,borderColor:"#7898d8",backgroundColor:"rgba(120,152,216,0.15)"}
+      ]
+    },
+    options:{scales:{r:{min:0,max:100,ticks:{stepSize:20}}}}
+  });
+  const diffList = dims.map((dimName,i)=>{
+    const sa = A.scores[i];
+    const sb = B.scores[i];
+    return {dim:dimName,sa,sb,gap:Math.abs(sa-sb)};
+  });
+  const totalGap = diffList.reduce((s,item)=>s+item.gap,0);
+  const avgGap = totalGap / 6;
+  let overallText = "";
+  if(avgGap <= 15){
+    overallText = "✅ 高度同频型：你们在亲密关系底层偏好非常契合，沟通、生活观、消费、社交节奏天然贴近，相处时很少因为观念冲突内耗。默契感强，很容易互相理解对方的选择。";
+  }else if(avgGap <= 30){
+    overallText = "✅ 良好契合型：你们大方向一致，大部分观念能互相理解，少数细节偏好有差异。属于很适合长期陪伴的组合，只要提前沟通差异点，关系稳定舒适。";
+  }else if(avgGap <= 45){
+    overallText = "⚖️ 互补平衡型：你们存在合理差异，既有共识部分，也有不一样的习惯与想法。差异不一定是坏事，只要愿意倾听，双方可以互相补足，丰富彼此的生活。";
+  }else if(avgGap <= 60){
+    overallText = "⚠️ 需要磨合型：你们多个维度偏好差距偏大，容易在日常琐事、金钱、社交、未来规划上产生分歧。重点不是谁对谁错，而是建立稳定的沟通规则，学会包容不一样的选择。";
+  }else{
+    overallText = "⚠️ 差异明显型：你们在关系模式、生活方式、价值倾向上面分歧较多。如果想长久走下去，需要持续、耐心地沟通，尊重彼此的边界，找到双方都可以接受的折中方式。";
+  }
+  const bestMatch = [...diffList].sort((a,b)=>a.gap - b.gap).slice(0,2);
+  const needWork = [...diffList].sort((a,b)=>b.gap - a.gap).slice(0,2);
+  let html = `<p class="sec-title">整体匹配评估</p><p>${overallText}</p><br>`;
+  html += `<p class="sec-title">✅ 契合度最高的维度</p>`;
+  bestMatch.forEach(g=>{
+    html += `<p>• <strong>${g.dim}</strong>：双方分数接近，习惯与想法比较一致，这个领域不容易吵架，是你们关系里的支撑点。</p>`;
+  });
+  html += `<br><p class="sec-title">⚠️ 最需要沟通磨合的维度</p>`;
+  needWork.forEach(h=>{
+    html += `<p>• <strong>${h.dim}</strong>：差距明显。【${A.name||"A"}】偏向 ${h.sa<50?"保守内敛":"开放灵活"}，【${B.name||"B"}】偏向 ${h.sb<50?"保守内敛":"开放灵活"}。这里容易出现期待错位，建议主动聊清楚各自的底线和期待。</p>`;
+  });
+  html += `<br><p class="sec-title">分维度简要解读</p>`;
+  diffList.forEach(d=>{
+    html += `<p>• <strong>${d.dim}</strong>：差距 ${d.gap} 分；${d.gap<20?"默契很好":"需要多交流"}</p>`;
+  });
+  html += `<br><p style="color:#666;font-size:14px;">说明：雷达图粉色代表【${A.name||"A"}】，蓝色代表【${B.name||"B"}】；分数越高代表越偏向开放、灵活、主动探索的倾向，分数越低代表偏向保守、稳定、内敛。本测评仅为偏好参考，不决定两个人是否合适，爱与包容才是关系核心。</p>`;
+  document.getElementById("analysisText").innerHTML = html;
+}
+
+function hideAll(){
+  document.getElementById("home").style.display="none";
+  document.getElementById("roomPage").style.display="none";
+  document.getElementById("qaPage").style.display="none";
+  document.getElementById("waitPage").style.display="none";
+  document.getElementById("resultPage").style.display="none";
+}
+</script>
+</body>
+</html>
